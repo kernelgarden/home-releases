@@ -37,7 +37,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/git/trees/$commit" --jq '.tree[].path' > names
           for name in Home Fridge Vacuum; do
             if grep -Fxq "$name.zip" names; then
-              gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/$name.zip?ref=$commit" > "queue/$name.zip"
+              curl --fail --silent --show-error --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/$name.zip?ref=$commit" -o "queue/$name.zip"
             fi
           done
       - name: Verify, merge and sign without executing queued code
