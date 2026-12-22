@@ -1,0 +1,57 @@
+name: Publish Garden Home
+on:
+  workflow_run:
+    workflows: [Incoming binaries]
+    types: [completed]
+    branches: [incoming]
+  workflow_dispatch:
+    inputs:
+      publish:
+        type: boolean
+        description: Publish newer packages
+        default: false
+permissions:
+  contents: write
+concurrency:
+  group: garden-home-publish
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Read the latest complete release and queued ZIPs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p previous queue dist
+          gh release view --json tagName --jq .tagName > base-tag
+          gh release download "$(cat base-tag)" --dir previous -p '*.zip' -p catalog.json
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/incoming" --jq .sha)
+          gh api "repos/$GITHUB_REPOSITORY/git/trees/$commit" --jq '.tree[].path' > names
+          for name in Home Fridge Vacuum; do
+            if grep -Fxq "$name.zip" names; then
+              gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/$name.zip?ref=$commit" > "queue/$name.zip"
+            fi
+          done
+      - name: Verify, merge and sign without executing queued code
+        env:
+          CATALOG_KEY: ${{ secrets.CATALOG_KEY }}
+        run: /usr/bin/python3 -I publish.py
+      - name: Publish complete release
+        if: github.event_name == 'workflow_run' || inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ ! -s changes ]]; then echo "Already current"; exit 0; fi
+          tag="garden-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" --draft --title "$(cat title)" --notes-file notes dist/{Home,Fridge,Vacuum}.zip dist/catalog.json
+          test "$(gh release view --json tagName --jq .tagName)" = "$(cat base-tag)"
+          gh release edit "$tag" --draft=false --latest

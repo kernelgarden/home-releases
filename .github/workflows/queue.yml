@@ -1,0 +1,11 @@
+name: Incoming binaries
+on:
+  push:
+    branches: [incoming]
+    paths: ['*.zip']
+permissions: {}
+jobs:
+  signal:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "New package queued"
