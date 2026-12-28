@@ -11,7 +11,9 @@ from pathlib import Path
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 KEY = "4XprO4Rlun8vr4M0OOvztb2+hc4fQwv4+9E/rBj0c18="
-IDS = {"Home":"local.garden.home", "Fridge":"local.garden.fridge", "Vacuum":"local.garden.capture-sorter"}
+IDS = {"Home":"local.garden.home", "Fridge":"local.garden.fridge", "Vacuum":"local.garden.capture-sorter", "Toilet":"garden.toilet"}
+# Home 1.0 reads only "payload" and refuses the whole list over an app it does not know.
+FIRST = ("Home", "Fridge", "Vacuum")
 def require(ok, message):
     if not ok:
         raise ValueError(message)
@@ -40,18 +42,29 @@ def main():
     envelope=json.loads(Path("previous/catalog.json").read_bytes())
     payload=base64.b64decode(envelope["payload"])
     public.verify(base64.b64decode(envelope["signature"]),payload)
+    if "apps" in envelope:
+        payload=base64.b64decode(envelope["apps"])
+        public.verify(base64.b64decode(envelope["appsSignature"]),payload)
     old={p["name"]:p for p in json.loads(payload)}
+    require(set(FIRST) <= set(old) <= set(IDS), "Unexpected apps in signed release")
     selected=[]
     changes=[]
     for name in IDS:
         prior=Path("previous",name+".zip")
-        package=inspect(prior,name)
-        require(package==old[name],"Old ZIP differs from signed release")
         candidate=Path("queue",name+".zip")
+        package=None
+        if name in old:
+            package=inspect(prior,name)
+            require(package==old[name],"Old ZIP differs from signed release")
+        else:
+            # An app's first version comes from the queue. Until then the release goes without it.
+            require(not prior.exists(),"Unsigned ZIP in release")
+            if not candidate.exists():
+                continue
         if candidate.exists():
             new=inspect(candidate,name)
-            if version(new["version"]) > version(package["version"]):
-                require(new["build"]==version(new["version"]) and new["build"]>package["build"],"Build number mismatch")
+            if package is None or version(new["version"]) > version(package["version"]):
+                require(new["build"]==version(new["version"]) and (package is None or new["build"]>package["build"]),"Build number mismatch")
                 changes.append(name+" "+new["version"])
                 package,prior=new,candidate
         selected.append(package)
@@ -60,10 +73,14 @@ def main():
     title=" · ".join(p["name"]+" "+p["version"] for p in selected)
     Path("title").write_text(title)
     print("Selected:",title,"Updated:",changes)
-    payload=json.dumps(selected,separators=(",",":")).encode()
-    signature=Ed25519PrivateKey.from_private_bytes(base64.b64decode(os.environ.pop("CATALOG_KEY"))).sign(payload)
-    public.verify(signature,payload)
-    Path("dist/catalog.json").write_text(json.dumps({"payload":base64.b64encode(payload).decode(),"signature":base64.b64encode(signature).decode()}))
+    key=Ed25519PrivateKey.from_private_bytes(base64.b64decode(os.environ.pop("CATALOG_KEY")))
+    catalog={}
+    for data,mark,packages in (("payload","signature",[p for p in selected if p["name"] in FIRST]),("apps","appsSignature",selected)):
+        payload=json.dumps(packages,separators=(",",":")).encode()
+        signature=key.sign(payload)
+        public.verify(signature,payload)
+        catalog[data],catalog[mark]=(base64.b64encode(x).decode() for x in (payload,signature))
+    Path("dist/catalog.json").write_text(json.dumps(catalog))
     Path("notes").write_text("업데이트 · "+", ".join(changes)+"\n\n"+Path("INSTALL.md").read_text())
 if __name__=="__main__":
     main()
